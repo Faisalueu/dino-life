@@ -1,5 +1,5 @@
 -- fe8eWe8e — made by fe8e and deepseek
--- single-file version (Dollarware UI + all modules)
+-- loader.lua (v2: stamina fix + AutoFullTasks + theme + settings save)
 
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
@@ -8,10 +8,36 @@ local UIS = game:GetService("UserInputService")
 local VIM = game:GetService("VirtualInputManager")
 local LP = Players.LocalPlayer
 
+-- ===== Settings load/save =====
+local SETTINGS_FILE = string.format("fe8eWe8e_settings_%d_%d.json", game.PlaceId, LP.UserId)
+
+local function loadSettings()
+    if not (isfile and readfile) then return nil end
+    local ok, data = pcall(function()
+        if isfile(SETTINGS_FILE) then
+            return readfile(SETTINGS_FILE)
+        end
+        return nil
+    end)
+    if not ok or not data or data == "" then return nil end
+    local ok2, res = pcall(function() return game:GetService("HttpService"):JSONDecode(data) end)
+    if ok2 and type(res) == "table" then return res end
+    return nil
+end
+
+local function saveSettings(tbl)
+    if not (writefile and game:GetService("HttpService")) then return end
+    pcall(function()
+        local json = game:GetService("HttpService"):JSONEncode(tbl)
+        writefile(SETTINGS_FILE, json)
+    end)
+end
+
 -- ===== Config =====
 local Config = {
     name = "fe8eWe8e",
     credit = "made by fe8e and deepseek",
+    theme = "cherry",
     waypoints = {
         Grass = Vector3.new(-116.119, 53.582, -263.855),
         Water = Vector3.new(-228.466, 30.326, -190.373),
@@ -22,16 +48,56 @@ local Config = {
     stamina = { interval = 0.05, value = 100 },
 }
 
+-- apply saved settings
+do
+    local saved = loadSettings()
+    if saved then
+        if type(saved.theme) == "string" then Config.theme = saved.theme end
+        if type(saved.hitboxMultiplier) == "number" then Config.combat.sizeMultiplier = saved.hitboxMultiplier end
+        if type(saved.eatGrass) == "table" then
+            for k, v in pairs(saved.eatGrass) do Config.eatGrass[k] = v end
+        end
+        if type(saved.drinkWater) == "table" then
+            for k, v in pairs(saved.drinkWater) do Config.drinkWater[k] = v end
+        end
+        if type(saved.stamina) == "table" then
+            for k, v in pairs(saved.stamina) do Config.stamina[k] = v end
+        end
+        if type(saved.combat) == "table" then
+            for k, v in pairs(saved.combat) do Config.combat[k] = v end
+        end
+        if type(saved.waypoints) == "table" then
+            for k, v in pairs(saved.waypoints) do
+                if type(v) == "table" and v.x and v.y and v.z then
+                    Config.waypoints[k] = Vector3.new(v.x, v.y, v.z)
+                end
+            end
+        end
+    end
+end
+
+local function persist()
+    saveSettings({
+        theme = Config.theme,
+        hitboxMultiplier = Config.combat.sizeMultiplier,
+        eatGrass = Config.eatGrass,
+        drinkWater = Config.drinkWater,
+        stamina = Config.stamina,
+        combat = Config.combat,
+        waypoints = {
+            Grass = {x = Config.waypoints.Grass.X, y = Config.waypoints.Grass.Y, z = Config.waypoints.Grass.Z},
+            Water = {x = Config.waypoints.Water.X, y = Config.waypoints.Water.Y, z = Config.waypoints.Water.Z},
+        },
+    })
+end
+
 local foodRemote = RS:FindFirstChild("CanEatDrink.SetFoodTypeRemoteEvent", true)
-local vegRemote = RS:FindFirstChild("VegetationEatingRemoteEvent", true)
 local stateRemote = RS:FindFirstChild("SendCurrentStateToServerRemoteEvent", true)
 local qte = RS:FindFirstChild("QuickTasksRemoteEvent", true)
 local snap = nil
 pcall(function() snap = require(RS.AnimalGameSharedCore.QuickTasks.Snapshot) end)
-local EatApproachSearch = require(RS.AnimalGameFrameworkShared.EatApproachSearch)
 local UtilsMod = require(RS.AnimalGameFrameworkShared.Utils)
 local CanEatDrink = UtilsMod.CanEatDrink
-local WaterAccessor = require(RS.AnimalGameSharedCore.WaterSurfaceAccessor)
 
 local fwMod = nil
 pcall(function()
@@ -40,7 +106,7 @@ pcall(function()
     if fw then fwMod = require(fw) end
 end)
 
--- ===== Shared state =====
+-- ===== Shared =====
 local FORCE_DIR, FORCE_ACTIVE = nil, false
 local EATING_LOCK = false
 local lastJump = 0
@@ -58,7 +124,6 @@ end
 local function flat(v) return Vector3.new(v.X, 0, v.Z) end
 local function distFlat(a, b) return (flat(a) - flat(b)).Magnitude end
 
--- ===== Move hook (once) =====
 local oldNamecall
 oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
     local method = getnamecallmethod()
@@ -168,7 +233,6 @@ end
 
 -- ===== Eat Grass =====
 local EatGrass = { enabled = false, spots = {}, good = {}, thread = nil, debug = "" }
-
 local function egAddSpot(pos)
     if not pos then return end
     if #EatGrass.spots >= Config.eatGrass.maxSpots then return end
@@ -261,9 +325,7 @@ local function egEat()
         task.wait(0.2)
         local elapsed = os.clock() - startT
         local f = getFood()
-        if f and f > lastFood + 0.1 then
-            lastFood = f; lastIncT = os.clock(); hadInc = true
-        end
+        if f and f > lastFood + 0.1 then lastFood = f; lastIncT = os.clock(); hadInc = true end
         if os.clock() - lastPrint >= 0.5 then
             lastPrint = os.clock()
             EatGrass.debug = string.format("t=%.1f food=%s st=%s", elapsed, f and string.format("%.1f", f) or "?", getState())
@@ -278,6 +340,15 @@ local function egEat()
     print(string.format("[Eat] end food=%.1f hadIncrease=%s", getFood() or -1, tostring(hadInc)))
     if hadInc then egAddGood(startPos) end
     return hadInc
+end
+function EatGrass.tryEatOnce()
+    if egAtGrass() then return egEat() end
+    local s = egPickSpot()
+    if s then
+        moveToward(s.pos, 20, "Sprinting", 26, Config.eatGrass.reachDist)
+        if egAtGrass() then return egEat() end
+    end
+    return false
 end
 function EatGrass.start()
     if EatGrass.enabled then return end
@@ -299,8 +370,7 @@ function EatGrass.start()
             else
                 if os.clock() - lastScan > 3 then egAddSpot(hrp.Position); lastScan = os.clock() end
                 local s = egPickSpot()
-                if s then
-                    moveToward(s.pos, 20, "Sprinting", 26, Config.eatGrass.reachDist)
+                if s then moveToward(s.pos, 20, "Sprinting", 26, Config.eatGrass.reachDist)
                 else
                     local ang = math.random() * math.pi * 2
                     moveToward(hrp.Position + Vector3.new(math.cos(ang),0,math.sin(ang))*30, 6, "Sprinting", 26, Config.eatGrass.reachDist)
@@ -413,6 +483,20 @@ local function dwDrink()
     if hadInc then dwAddGood(startPos) end
     return hadInc
 end
+function DrinkWater.tryDrinkOnce()
+    if dwUnderHead() then return dwDrink() end
+    local shore = dwFindShore(Config.drinkWater.scanRadius)
+    if shore then
+        moveToward(shore, Config.drinkWater.searchTime, "Sprinting", 26, Config.drinkWater.reachDist)
+        if dwUnderHead() then return dwDrink() end
+    end
+    local s = dwPickSpot()
+    if s then
+        moveToward(s.pos, Config.drinkWater.searchTime, "Sprinting", 26, Config.drinkWater.reachDist)
+        if dwUnderHead() then return dwDrink() end
+    end
+    return false
+end
 function DrinkWater.start()
     if DrinkWater.enabled then return end
     DrinkWater.enabled = true
@@ -437,8 +521,7 @@ function DrinkWater.start()
                     moveToward(shore, Config.drinkWater.searchTime, "Sprinting", 26, Config.drinkWater.reachDist)
                 else
                     local s = dwPickSpot()
-                    if s then
-                        moveToward(s.pos, Config.drinkWater.searchTime, "Sprinting", 26, Config.drinkWater.reachDist)
+                    if s then moveToward(s.pos, Config.drinkWater.searchTime, "Sprinting", 26, Config.drinkWater.reachDist)
                     else
                         local ang = math.random() * math.pi * 2
                         moveToward(hrp.Position + Vector3.new(math.cos(ang),0,math.sin(ang))*30, 6, "Sprinting", 26, Config.drinkWater.reachDist)
@@ -456,7 +539,7 @@ function DrinkWater.stop()
     stopMove(); setLock(false); exitEating()
 end
 
--- ===== Move / Sneak / Rest (QuickTasks auto) =====
+-- ===== Move / Sneak / Rest =====
 local MSR = { enabled = false, thread = nil, board = { rows = {} }, current = nil, lastProgress = {}, lastSwitch = 0 }
 local function msrDoMove()
     local hrp = getHRP(); if not hrp then return end
@@ -501,13 +584,6 @@ local function msrPick()
     end
     return nil
 end
-local function msrHandlers()
-    return {
-        Move = msrDoMove, Travel = msrDoMove,
-        Sneak = msrDoSneak,
-        Rest = msrDoRest, Sleep = msrDoRest,
-    }
-end
 if qte and snap then
     qte.OnClientEvent:Connect(function(kind, payload)
         if kind == "State" and type(payload) == "table" then
@@ -535,11 +611,10 @@ function MSR.start()
                     table.remove(MSR.board.rows, idx)
                     table.insert(MSR.board.rows, row)
                 end
-                local h = msrHandlers()[row.id]
-                if h then pcall(h) end
-            else
-                task.wait(0.5)
-            end
+                if row.id == "Sneak" then msrDoSneak()
+                elseif row.id == "Rest" or row.id == "Sleep" then msrDoRest()
+                else msrDoMove() end
+            else task.wait(0.5) end
             task.wait(0.25)
         end
         stopMove()
@@ -599,7 +674,7 @@ function Combat.stop()
     combatRemoveHook()
 end
 
--- ===== Infinite Stamina =====
+-- ===== Infinite Stamina (Stamina only) =====
 local Stamina = { enabled = false, thread = nil }
 local statsMod = nil
 pcall(function()
@@ -615,13 +690,11 @@ function Stamina.start()
         while Stamina.enabled do
             local c = getChar()
             if c then
-                for _, stat in ipairs({"Stamina","Oxygen","Food","Water"}) do
-                    pcall(function() c:SetAttribute(stat, Config.stamina.value) end)
-                end
+                pcall(function() c:SetAttribute("Stamina", Config.stamina.value) end)
                 if statsMod and statsMod.SetStatAsync then
                     pcall(function() statsMod.SetStatAsync("Stamina", Config.stamina.value) end)
-                    pcall(function() statsMod.SetStatAsync("Oxygen", Config.stamina.value) end)
                 end
+                pcall(function() c:SetAttribute("StaminaDrainOverride", 0) end)
             end
             task.wait(Config.stamina.interval)
         end
@@ -632,11 +705,110 @@ function Stamina.stop()
     if Stamina.thread then task.cancel(Stamina.thread); Stamina.thread = nil end
 end
 
+-- ===== Auto Full Tasks =====
+local AutoAll = { enabled = false, thread = nil, board = { rows = {} }, current = nil, lastProgress = {}, lastSwitch = 0 }
+if qte and snap then
+    qte.OnClientEvent:Connect(function(kind, payload)
+        if kind == "State" and type(payload) == "table" then
+            local d = snap.Decode(payload)
+            if d then AutoAll.board.rows = d.rows end
+        end
+    end)
+end
+local function autoPick()
+    for _, r in ipairs(AutoAll.board.rows) do
+        if not r.done then return r end
+    end
+    return nil
+end
+local function autoDoAttack()
+    local c = getChar()
+    if c then pcall(function()
+        c:SetAttribute("BasicAttackOnCooldown", nil)
+        c:SetAttribute("BasicAttacksDisabled", nil)
+    end) end
+    for i = 1, 12 do
+        if not AutoAll.enabled then break end
+        if fwMod and fwMod.TriggerBasicAttack then pcall(function() fwMod.TriggerBasicAttack() end) end
+        task.wait(0.25)
+    end
+end
+local function autoDoSpecial()
+    for i = 1, 6 do
+        if not AutoAll.enabled then break end
+        if fwMod and fwMod.TriggerSpecialAttack then pcall(function() fwMod.TriggerSpecialAttack() end) end
+        task.wait(0.6)
+    end
+end
+local function autoDoEmote()
+    tapKey(Enum.KeyCode.Q)
+    task.wait(0.35)
+    tapKey(Enum.KeyCode.One)
+    task.wait(0.3)
+    tapKey(Enum.KeyCode.Q)
+    task.wait(0.3)
+end
+local function autoDispatch(row)
+    local id = row.id
+    if id == "Move" or id == "Travel" or id == "Charge" or id == "Fly" then
+        msrDoMove()
+    elseif id == "Sneak" then
+        msrDoSneak()
+    elseif id == "Rest" or id == "Sleep" then
+        msrDoRest()
+    elseif id == "EatFood" or id == "EatMeat" or id == "EatGrass" or id == "EatLeaves" or id == "EatBamboo" then
+        EatGrass.tryEatOnce()
+    elseif id == "Drink" or id == "Swim" or id == "SwimFast" then
+        DrinkWater.tryDrinkOnce()
+    elseif id == "Call" then
+        autoDoEmote()
+    elseif id == "Attack" then
+        autoDoAttack()
+    elseif id == "Special" or id == "Spit" or id == "Spout" then
+        autoDoSpecial()
+    end
+end
+function AutoAll.start()
+    if AutoAll.enabled then return end
+    AutoAll.enabled = true
+    AutoAll.thread = task.spawn(function()
+        AutoAll.lastSwitch = os.clock()
+        while AutoAll.enabled do
+            local row = autoPick()
+            AutoAll.current = row
+            local now = os.clock()
+            if row then
+                local key = row.id
+                local p = math.floor(row.progress or 0)
+                if AutoAll.lastProgress[key] ~= p then AutoAll.lastProgress[key] = p; AutoAll.lastSwitch = now
+                elseif now - AutoAll.lastSwitch > 25 then
+                    AutoAll.lastSwitch = now
+                    local idx = row.index or 1
+                    table.remove(AutoAll.board.rows, idx)
+                    table.insert(AutoAll.board.rows, row)
+                end
+                autoDispatch(row)
+            else
+                task.wait(0.5)
+            end
+            task.wait(0.3)
+        end
+        stopMove()
+    end)
+end
+function AutoAll.stop()
+    AutoAll.enabled = false
+    if AutoAll.thread then task.cancel(AutoAll.thread); AutoAll.thread = nil end
+    stopMove()
+end
+
 -- ===== Dollarware UI =====
+local THEMES = {"cherry","orange","lemon","lime","raspberry","blueberry","grape","watermelon"}
+
 local uiLoader = loadstring(game:HttpGet("https://raw.githubusercontent.com/topitbopit/dollarware/main/library.lua"))
 local ui = uiLoader({
     rounding = false,
-    theme = "cherry",
+    theme = Config.theme,
     smoothDragging = false,
 })
 ui.autoDisableToggles = true
@@ -647,6 +819,7 @@ local window = ui.newWindow({
     size = Vector2.new(560, 420),
 })
 
+-- Combat
 local combatMenu = window:addMenu({ text = "Combat" })
 do
     local sec = combatMenu:addSection({ text = "Aura", side = "left" })
@@ -657,27 +830,60 @@ do
     sec:addSlider({ text = "Hitbox Multiplier", min = 2, max = 50, step = 1, val = Config.combat.sizeMultiplier }, function(v)
         Config.combat.sizeMultiplier = v
         Combat.setMultiplier(v)
+        persist()
     end)
 end
 
+-- Tasks
 local tasksMenu = window:addMenu({ text = "Tasks" })
 do
-    local sec = tasksMenu:addSection({ text = "Move / Sneak / Rest", side = "left" })
-    local t1 = sec:addToggle({ text = "Auto Move/Sneak/Rest", state = false })
-    t1:bindToEvent("onToggle", function(s)
-        if s then MSR.start() else MSR.stop() end
+    local sec = tasksMenu:addSection({ text = "All Tasks", side = "left" })
+    local autoAllToggle = sec:addToggle({ text = "Auto Full Tasks", state = false })
+    autoAllToggle:bindToEvent("onToggle", function(s)
+        if s then
+            -- اطفي الباقي لمنع التعارض
+            if MSR.enabled then MSR.stop() end
+            if EatGrass.enabled then EatGrass.stop() end
+            if DrinkWater.enabled then DrinkWater.stop() end
+            AutoAll.start()
+        else
+            AutoAll.stop()
+        end
     end)
+
+    local secM = tasksMenu:addSection({ text = "Move / Sneak / Rest", side = "left" })
+    local t1 = secM:addToggle({ text = "Auto Move/Sneak/Rest", state = false })
+    t1:bindToEvent("onToggle", function(s)
+        if s then
+            if AutoAll.enabled then AutoAll.stop() end
+            MSR.start()
+        else
+            MSR.stop()
+        end
+    end)
+
     local sec2 = tasksMenu:addSection({ text = "Food / Water", side = "right" })
     local t2 = sec2:addToggle({ text = "Eat Grass", state = false })
     t2:bindToEvent("onToggle", function(s)
-        if s then EatGrass.start() else EatGrass.stop() end
+        if s then
+            if AutoAll.enabled then AutoAll.stop() end
+            EatGrass.start()
+        else
+            EatGrass.stop()
+        end
     end)
     local t3 = sec2:addToggle({ text = "Drink Water", state = false })
     t3:bindToEvent("onToggle", function(s)
-        if s then DrinkWater.start() else DrinkWater.stop() end
+        if s then
+            if AutoAll.enabled then AutoAll.stop() end
+            DrinkWater.start()
+        else
+            DrinkWater.stop()
+        end
     end)
 end
 
+-- Stats
 local statsMenu = window:addMenu({ text = "Stats" })
 do
     local sec = statsMenu:addSection({ text = "Stats", side = "left" })
@@ -685,6 +891,32 @@ do
     t:bindToEvent("onToggle", function(s)
         if s then Stamina.start() else Stamina.stop() end
     end)
+end
+
+-- Settings (Theme)
+local settingsMenu = window:addMenu({ text = "Settings" })
+do
+    local sec = settingsMenu:addSection({ text = "Theme", side = "left" })
+    sec:addLabel({ text = "Theme: " .. Config.theme })
+    for _, th in ipairs(THEMES) do
+        sec:addButton({ text = th, style = "small" }, function()
+            Config.theme = th
+            persist()
+            local ok = false
+            if ui.setTheme then
+                ok = pcall(function() ui.setTheme(th) end)
+            end
+            if not ok then
+                ui.notify({
+                    title = "Theme",
+                    message = "Saved: " .. th .. ". Reload script to apply.",
+                    duration = 4
+                })
+            else
+                ui.notify({ title = "Theme", message = "Changed to " .. th, duration = 3 })
+            end
+        end)
+    end
 end
 
 ui.notify({ title = Config.name, message = Config.credit, duration = 5 })
