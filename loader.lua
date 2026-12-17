@@ -1,5 +1,5 @@
 -- fe8eWe8e — made by fe8e and deepseek
--- loader.lua (v2: stamina fix + AutoFullTasks + theme + settings save)
+-- loader.lua (v3: stamina-only, AutoFullTasks, color picker, cooldown 0.5, settings save)
 
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
@@ -14,13 +14,13 @@ local SETTINGS_FILE = string.format("fe8eWe8e_settings_%d_%d.json", game.PlaceId
 local function loadSettings()
     if not (isfile and readfile) then return nil end
     local ok, data = pcall(function()
-        if isfile(SETTINGS_FILE) then
-            return readfile(SETTINGS_FILE)
-        end
+        if isfile(SETTINGS_FILE) then return readfile(SETTINGS_FILE) end
         return nil
     end)
     if not ok or not data or data == "" then return nil end
-    local ok2, res = pcall(function() return game:GetService("HttpService"):JSONDecode(data) end)
+    local ok2, res = pcall(function()
+        return game:GetService("HttpService"):JSONDecode(data)
+    end)
     if ok2 and type(res) == "table" then return res end
     return nil
 end
@@ -38,22 +38,28 @@ local Config = {
     name = "fe8eWe8e",
     credit = "made by fe8e and deepseek",
     theme = "cherry",
+    accentColor = Color3.fromRGB(255, 60, 90),
     waypoints = {
         Grass = Vector3.new(-116.119, 53.582, -263.855),
         Water = Vector3.new(-228.466, 30.326, -190.373),
     },
     eatGrass = { minEatSeconds = 5.5, maxEatSeconds = 8.0, eatTimeout = 4.0, reachDist = 6, scanRadius = 60, spotCooldown = 60, maxSpots = 30 },
     drinkWater = { minDrinkSeconds = 5.5, maxDrinkSeconds = 8.0, drinkTimeout = 4.0, reachDist = 6, spotCooldown = 60, maxSpots = 30, scanRadius = 60, searchTime = 20 },
-    combat = { sizeMultiplier = 12, interval = 0.1 },
+    combat = { sizeMultiplier = 12, interval = 0.5 },
     stamina = { interval = 0.05, value = 100 },
 }
 
--- apply saved settings
+-- apply saved
 do
     local saved = loadSettings()
     if saved then
         if type(saved.theme) == "string" then Config.theme = saved.theme end
-        if type(saved.hitboxMultiplier) == "number" then Config.combat.sizeMultiplier = saved.hitboxMultiplier end
+        if type(saved.accentColor) == "table" and saved.accentColor.r then
+            Config.accentColor = Color3.new(saved.accentColor.r, saved.accentColor.g, saved.accentColor.b)
+        end
+        if type(saved.combat) == "table" then
+            for k, v in pairs(saved.combat) do Config.combat[k] = v end
+        end
         if type(saved.eatGrass) == "table" then
             for k, v in pairs(saved.eatGrass) do Config.eatGrass[k] = v end
         end
@@ -62,9 +68,6 @@ do
         end
         if type(saved.stamina) == "table" then
             for k, v in pairs(saved.stamina) do Config.stamina[k] = v end
-        end
-        if type(saved.combat) == "table" then
-            for k, v in pairs(saved.combat) do Config.combat[k] = v end
         end
         if type(saved.waypoints) == "table" then
             for k, v in pairs(saved.waypoints) do
@@ -79,14 +82,14 @@ end
 local function persist()
     saveSettings({
         theme = Config.theme,
-        hitboxMultiplier = Config.combat.sizeMultiplier,
+        accentColor = Config.accentColor and { r = Config.accentColor.R, g = Config.accentColor.G, b = Config.accentColor.B } or nil,
+        combat = Config.combat,
         eatGrass = Config.eatGrass,
         drinkWater = Config.drinkWater,
         stamina = Config.stamina,
-        combat = Config.combat,
         waypoints = {
-            Grass = {x = Config.waypoints.Grass.X, y = Config.waypoints.Grass.Y, z = Config.waypoints.Grass.Z},
-            Water = {x = Config.waypoints.Water.X, y = Config.waypoints.Water.Y, z = Config.waypoints.Water.Z},
+            Grass = { x = Config.waypoints.Grass.X, y = Config.waypoints.Grass.Y, z = Config.waypoints.Grass.Z },
+            Water = { x = Config.waypoints.Water.X, y = Config.waypoints.Water.Y, z = Config.waypoints.Water.Z },
         },
     })
 end
@@ -128,12 +131,8 @@ local oldNamecall
 oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
     local method = getnamecallmethod()
     if method == "Move" and self == LP then
-        if EATING_LOCK then
-            return oldNamecall(self, Vector3.zero, false)
-        end
-        if FORCE_ACTIVE and FORCE_DIR then
-            return oldNamecall(self, FORCE_DIR, false)
-        end
+        if EATING_LOCK then return oldNamecall(self, Vector3.zero, false) end
+        if FORCE_ACTIVE and FORCE_DIR then return oldNamecall(self, FORCE_DIR, false) end
     end
     return oldNamecall(self, ...)
 end))
@@ -165,7 +164,6 @@ local function jump()
     if hum then pcall(function() hum.Jump = true end) end
     tapKey(Enum.KeyCode.Space)
 end
-
 local function setLock(locked)
     EATING_LOCK = locked
     if locked then
@@ -181,7 +179,6 @@ local function stopMove()
     FORCE_ACTIVE = false; FORCE_DIR = nil
     setSpeed(0); setState("Idling")
 end
-
 local function getFood() local c = getChar(); return c and c:GetAttribute("Food") end
 local function getWater() local c = getChar(); return c and c:GetAttribute("Water") end
 local function getState()
@@ -189,7 +186,6 @@ local function getState()
     if not c then return "?" end
     return (c:GetAttribute("MovementState") or "?") .. "/" .. (c:GetAttribute("SubState") or "-")
 end
-
 local function exitEating()
     local c = getChar()
     if not c then return end
@@ -198,7 +194,6 @@ local function exitEating()
         tapKey(Enum.KeyCode.E); task.wait(0.2)
     end
 end
-
 local function moveToward(targetPos, maxTime, stateName, speed, reachDist)
     local hrp = getHRP(); if not hrp then return false end
     exitEating(); setLock(false)
@@ -741,12 +736,9 @@ local function autoDoSpecial()
     end
 end
 local function autoDoEmote()
-    tapKey(Enum.KeyCode.Q)
-    task.wait(0.35)
-    tapKey(Enum.KeyCode.One)
-    task.wait(0.3)
-    tapKey(Enum.KeyCode.Q)
-    task.wait(0.3)
+    tapKey(Enum.KeyCode.Q); task.wait(0.35)
+    tapKey(Enum.KeyCode.One); task.wait(0.3)
+    tapKey(Enum.KeyCode.Q); task.wait(0.3)
 end
 local function autoDispatch(row)
     local id = row.id
@@ -788,9 +780,7 @@ function AutoAll.start()
                     table.insert(AutoAll.board.rows, row)
                 end
                 autoDispatch(row)
-            else
-                task.wait(0.5)
-            end
+            else task.wait(0.5) end
             task.wait(0.3)
         end
         stopMove()
@@ -803,8 +793,6 @@ function AutoAll.stop()
 end
 
 -- ===== Dollarware UI =====
-local THEMES = {"cherry","orange","lemon","lime","raspberry","blueberry","grape","watermelon"}
-
 local uiLoader = loadstring(game:HttpGet("https://raw.githubusercontent.com/topitbopit/dollarware/main/library.lua"))
 local ui = uiLoader({
     rounding = false,
@@ -832,6 +820,10 @@ do
         Combat.setMultiplier(v)
         persist()
     end)
+    sec:addSlider({ text = "Attack Cooldown", min = 0.05, max = 2, step = 0.05, val = Config.combat.interval }, function(v)
+        Config.combat.interval = v
+        persist()
+    end)
 end
 
 -- Tasks
@@ -841,7 +833,6 @@ do
     local autoAllToggle = sec:addToggle({ text = "Auto Full Tasks", state = false })
     autoAllToggle:bindToEvent("onToggle", function(s)
         if s then
-            -- اطفي الباقي لمنع التعارض
             if MSR.enabled then MSR.stop() end
             if EatGrass.enabled then EatGrass.stop() end
             if DrinkWater.enabled then DrinkWater.stop() end
@@ -857,9 +848,7 @@ do
         if s then
             if AutoAll.enabled then AutoAll.stop() end
             MSR.start()
-        else
-            MSR.stop()
-        end
+        else MSR.stop() end
     end)
 
     local sec2 = tasksMenu:addSection({ text = "Food / Water", side = "right" })
@@ -868,18 +857,14 @@ do
         if s then
             if AutoAll.enabled then AutoAll.stop() end
             EatGrass.start()
-        else
-            EatGrass.stop()
-        end
+        else EatGrass.stop() end
     end)
     local t3 = sec2:addToggle({ text = "Drink Water", state = false })
     t3:bindToEvent("onToggle", function(s)
         if s then
             if AutoAll.enabled then AutoAll.stop() end
             DrinkWater.start()
-        else
-            DrinkWater.stop()
-        end
+        else DrinkWater.stop() end
     end)
 end
 
@@ -893,30 +878,56 @@ do
     end)
 end
 
--- Settings (Theme)
+-- Settings (Color Picker live try)
 local settingsMenu = window:addMenu({ text = "Settings" })
 do
-    local sec = settingsMenu:addSection({ text = "Theme", side = "left" })
-    sec:addLabel({ text = "Theme: " .. Config.theme })
-    for _, th in ipairs(THEMES) do
-        sec:addButton({ text = th, style = "small" }, function()
-            Config.theme = th
-            persist()
-            local ok = false
-            if ui.setTheme then
-                ok = pcall(function() ui.setTheme(th) end)
+    local sec = settingsMenu:addSection({ text = "Appearance", side = "left" })
+
+    local function tryApplyColor(color)
+        local applied = false
+        local candidates = {
+            "setThemeColor", "setAccentColor", "setPrimaryColor",
+            "setColor", "setTheme", "changeTheme", "setThemeColor3"
+        }
+        for _, name in ipairs(candidates) do
+            if type(ui[name]) == "function" then
+                local ok = pcall(function() ui[name](color) end)
+                if ok then applied = true; break end
             end
-            if not ok then
-                ui.notify({
-                    title = "Theme",
-                    message = "Saved: " .. th .. ". Reload script to apply.",
-                    duration = 4
-                })
+        end
+        if not applied then
+            local props = {"ThemeColor", "AccentColor", "PrimaryColor", "Color"}
+            for _, prop in ipairs(props) do
+                local ok = pcall(function() ui[prop] = color end)
+                if ok then applied = true; break end
+            end
+        end
+        return applied
+    end
+
+    local initColor = Config.accentColor or Color3.fromRGB(255, 60, 90)
+    sec:addColorPicker({ text = "Theme Color", color = initColor }, function(newColor)
+        pcall(function()
+            Config.accentColor = newColor
+            persist()
+            local ok = tryApplyColor(newColor)
+            if ok then
+                ui.notify({ title = "Theme", message = "Color applied live", duration = 3 })
             else
-                ui.notify({ title = "Theme", message = "Changed to " .. th, duration = 3 })
+                ui.notify({ title = "Theme", message = "Color saved (reload if needed)", duration = 4 })
             end
         end)
-    end
+    end)
+
+    sec:addButton({ text = "Print UI API", style = "small" }, function()
+        local keys = {}
+        for k, v in pairs(ui) do
+            table.insert(keys, k .. ":" .. type(v))
+        end
+        table.sort(keys)
+        print("[UI API] " .. table.concat(keys, " | "))
+        ui.notify({ title = "UI API", message = "Printed to console", duration = 3 })
+    end)
 end
 
 ui.notify({ title = Config.name, message = Config.credit, duration = 5 })
