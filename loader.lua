@@ -1,5 +1,5 @@
 -- fe8eWe8e — made by fe8e and deepseek
--- loader.lua (v3: stamina-only, AutoFullTasks, color picker, cooldown 0.5, settings save)
+-- loader.lua (v4: safe settings, color save, theme API inspector)
 
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
@@ -8,7 +8,7 @@ local UIS = game:GetService("UserInputService")
 local VIM = game:GetService("VirtualInputManager")
 local LP = Players.LocalPlayer
 
--- ===== Settings load/save =====
+-- ===== Settings =====
 local SETTINGS_FILE = string.format("fe8eWe8e_settings_%d_%d.json", game.PlaceId, LP.UserId)
 
 local function loadSettings()
@@ -49,7 +49,6 @@ local Config = {
     stamina = { interval = 0.05, value = 100 },
 }
 
--- apply saved
 do
     local saved = loadSettings()
     if saved then
@@ -878,55 +877,40 @@ do
     end)
 end
 
--- Settings (Color Picker live try)
+-- Settings (safe)
 local settingsMenu = window:addMenu({ text = "Settings" })
 do
     local sec = settingsMenu:addSection({ text = "Appearance", side = "left" })
-
-    local function tryApplyColor(color)
-        local applied = false
-        local candidates = {
-            "setThemeColor", "setAccentColor", "setPrimaryColor",
-            "setColor", "setTheme", "changeTheme", "setThemeColor3"
-        }
-        for _, name in ipairs(candidates) do
-            if type(ui[name]) == "function" then
-                local ok = pcall(function() ui[name](color) end)
-                if ok then applied = true; break end
-            end
-        end
-        if not applied then
-            local props = {"ThemeColor", "AccentColor", "PrimaryColor", "Color"}
-            for _, prop in ipairs(props) do
-                local ok = pcall(function() ui[prop] = color end)
-                if ok then applied = true; break end
-            end
-        end
-        return applied
-    end
 
     local initColor = Config.accentColor or Color3.fromRGB(255, 60, 90)
     sec:addColorPicker({ text = "Theme Color", color = initColor }, function(newColor)
         pcall(function()
             Config.accentColor = newColor
             persist()
-            local ok = tryApplyColor(newColor)
-            if ok then
-                ui.notify({ title = "Theme", message = "Color applied live", duration = 3 })
-            else
-                ui.notify({ title = "Theme", message = "Color saved (reload if needed)", duration = 4 })
-            end
+            ui.notify({
+                title = "Theme Color",
+                message = "Saved — reload script to apply",
+                duration = 4
+            })
         end)
     end)
 
-    sec:addButton({ text = "Print UI API", style = "small" }, function()
-        local keys = {}
-        for k, v in pairs(ui) do
-            table.insert(keys, k .. ":" .. type(v))
-        end
-        table.sort(keys)
-        print("[UI API] " .. table.concat(keys, " | "))
-        ui.notify({ title = "UI API", message = "Printed to console", duration = 3 })
+    sec:addButton({ text = "Find Theme API", style = "small" }, function()
+        pcall(function()
+            local src = game:HttpGet("https://raw.githubusercontent.com/topitbopit/dollarware/main/library.lua")
+            local hits = {}
+            for line in src:gmatch("[^\n]+") do
+                local l = line:lower()
+                if l:find("theme") or l:find("setcolor") or l:find("accent") then
+                    table.insert(hits, line)
+                    if #hits >= 40 then break end
+                end
+            end
+            print("===== DOLLARWARE THEME LINES =====")
+            for _, h in ipairs(hits) do print(h) end
+            print("===== END =====")
+            ui.notify({ title = "Theme API", message = "Printed " .. #hits .. " lines to console", duration = 4 })
+        end)
     end)
 end
 
